@@ -1,0 +1,56 @@
+# Concepts Demonstrated
+
+## Service layer
+Where to look: `src/services/fileService.ts` — `initiateUpload()` and `deleteFile()` own business rules instead of the route layer.
+Also see: `src/services/uploadService.ts` for multipart-specific state transitions.
+Risk if wrong: Route handlers become fat, inconsistent, and hard to secure.
+
+## Repository pattern
+Where to look: `src/repositories/fileRepository.ts` — `listByTenant()`, `findByIdAndTenant()`, and `upsertChunk()` encapsulate persistence concerns.
+Also see: `src/repositories/uploadSessionRepository.ts` for idempotency-keyed session access.
+Risk if wrong: Tenant scoping and persistence invariants get copied inconsistently across the codebase.
+
+## Validation boundary
+Where to look: `src/lib/validation/fileSchemas.ts` — `parseInitiateUploadInput()` rejects malformed and nonsensical payloads before services run.
+Also see: `src/app/api/files/route.ts` where the boundary is applied before `fileService.initiateUpload()`.
+Risk if wrong: Bad request shapes leak into business logic and create invalid state.
+
+## Auth/session flow
+Where to look: `src/lib/auth/session.ts` — `requireSessionFromHeaders()` derives the tenant-aware session from repositories.
+Also see: `src/lib/http/routeContext.ts` for how API routes call it consistently.
+Risk if wrong: Users can spoof tenant context or roles by editing headers.
+
+## Role-based access control
+Where to look: `src/lib/auth/permissions.ts` — `tenantRoleRank`, `canCreateOrUploadFiles()`, and `canDeleteFile()`.
+Also see: `src/lib/auth/guards.ts` for the throwing guard functions services use.
+Risk if wrong: Viewers gain write privileges or one tenant can act on another tenant's files.
+
+## Status transitions
+Where to look: `src/services/uploadService.ts` — `completeUpload()` is the `UPLOADING -> READY` transition gate.
+Also see: `src/services/fileService.ts` `deleteFile()` for the `READY/UPLOADING -> DELETED` path.
+Risk if wrong: Incomplete uploads become downloadable or deleted files keep consuming quota.
+
+## Multi-tenancy
+Where to look: `src/repositories/fileRepository.ts` — tenant-scoped query methods, especially `findByIdAndTenant()`.
+Also see: `src/lib/auth/session.ts` where membership is required for the active tenant.
+Risk if wrong: Cross-tenant metadata leaks or unauthorized file access.
+
+## Quota accounting
+Where to look: `src/services/uploadService.ts` — `completeUpload()` checks tenant quota before marking a file `READY`.
+Also see: `src/repositories/tenantRepository.ts` `adjustUsageBytes()` and `src/services/fileService.ts` `deleteFile()`.
+Risk if wrong: Tenants overrun quota silently or usage drifts away from reality.
+
+## Redundant storage
+Where to look: `src/lib/storage/localReplicaStorage.ts` — `writeChunk()` duplicates writes and `readChunk()` fails over between replicas.
+Also see: `src/repositories/fileRepository.ts` where both replica paths are persisted per chunk.
+Risk if wrong: A single missing file becomes permanent data loss despite claiming redundancy.
+
+## Signed URL design
+Where to look: `src/lib/security/signedUrls.ts` — `createSignedDownloadToken()` and `verifySignedDownloadToken()`.
+Also see: `src/services/accessService.ts` `downloadFile()` for where token validation is enforced before bytes leave the system.
+Risk if wrong: Expired or tampered URLs keep working and private files leak.
+
+## Idempotent request handling
+Where to look: `src/services/fileService.ts` — `initiateUpload()` consults `findByIdempotencyKey()` before creating a new upload session.
+Also see: `src/repositories/uploadSessionRepository.ts` for how idempotency keys are stored per tenant.
+Risk if wrong: Client retries create duplicate uploads and duplicate quota charges.

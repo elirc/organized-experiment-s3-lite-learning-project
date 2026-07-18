@@ -1,0 +1,140 @@
+/// This schema models the production target persistence layer.
+/// The runnable demo in this repository uses an in-memory adapter because the prompt forbids installs,
+/// but the repository and service layers are shaped so they can move to Prisma without changing business rules.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum PlatformRole {
+  PLATFORM_ADMIN
+  USER
+}
+
+enum TenantRole {
+  TENANT_OWNER
+  TENANT_ADMIN
+  TENANT_MEMBER
+  TENANT_VIEWER
+}
+
+enum FileVisibility {
+  PRIVATE
+  PUBLIC
+}
+
+enum StoredFileStatus {
+  UPLOADING
+  READY
+  DELETED
+  FAILED
+}
+
+enum UploadSessionStatus {
+  OPEN
+  COMPLETED
+  ABORTED
+  EXPIRED
+}
+
+model Tenant {
+  id                String             @id
+  name              String
+  slug              String             @unique
+  storageQuotaBytes BigInt
+  usageBytes        BigInt             @default(0)
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  memberships       TenantMembership[]
+  files             StoredFile[]
+  uploadSessions    UploadSession[]
+}
+
+model User {
+  id             String             @id
+  email          String             @unique
+  name           String
+  platformRole   PlatformRole       @default(USER)
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+  memberships    TenantMembership[]
+  ownedFiles     StoredFile[]       @relation("OwnedFiles")
+  uploadSessions UploadSession[]
+}
+
+model TenantMembership {
+  id        String     @id
+  tenantId  String
+  userId    String
+  role      TenantRole
+  createdAt DateTime   @default(now())
+  tenant     Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, userId])
+}
+
+model StoredFile {
+  id             String            @id
+  tenantId       String
+  ownerUserId    String
+  originalName   String
+  mimeType       String
+  sizeBytes      BigInt
+  totalParts     Int
+  visibility     FileVisibility
+  status         StoredFileStatus
+  deletedAt      DateTime?
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+  tenant         Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  owner          User              @relation("OwnedFiles", fields: [ownerUserId], references: [id], onDelete: Restrict)
+  chunks         FileChunk[]
+  uploadSessions UploadSession[]
+
+  @@index([tenantId, status])
+  @@index([tenantId, visibility])
+}
+
+model FileChunk {
+  id              String     @id
+  tenantId        String
+  fileId          String
+  partNumber      Int
+  sizeBytes       Int
+  checksumSha256  String
+  replicaAPath    String
+  replicaBPath    String
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+  tenant          Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  file            StoredFile @relation(fields: [fileId], references: [id], onDelete: Cascade)
+
+  @@unique([fileId, partNumber])
+  @@index([tenantId, fileId])
+}
+
+model UploadSession {
+  id              String               @id
+  tenantId        String
+  fileId          String
+  initiatedById   String
+  idempotencyKey  String
+  expectedParts   Int
+  status          UploadSessionStatus
+  expiresAt       DateTime
+  completedAt     DateTime?
+  createdAt       DateTime             @default(now())
+  updatedAt       DateTime             @updatedAt
+  tenant          Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  file            StoredFile           @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  initiatedBy     User                 @relation(fields: [initiatedById], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+}
