@@ -54,3 +54,44 @@ Risk if wrong: Expired or tampered URLs keep working and private files leak.
 Where to look: `src/services/fileService.ts` — `initiateUpload()` consults `findByIdempotencyKey()` before creating a new upload session.
 Also see: `src/repositories/uploadSessionRepository.ts` for how idempotency keys are stored per tenant.
 Risk if wrong: Client retries create duplicate uploads and duplicate quota charges.
+
+---
+
+# Concepts in depth: mechanism, limit, check
+
+The checks marked *(run)* were executed for these docs with `node --experimental-transform-types --test` against the real `createAppContainer()`; outputs are quoted.
+
+## Replicated writes are not the same as integrity
+
+**Mechanism.** `writeChunk()` writes the same buffer to `replica-a/...` and `replica-b/...` and returns the SHA-256 of the buffer (`src/lib/storage/localReplicaStorage.ts:45-55`). `readChunk()` tries A, and only if *reading* A throws does it try B (`:58-72`).
+
+**Limit.** A checksum that is never verified protects nothing at read time. A disk that returns wrong bytes without an I/O error defeats both replicas.
+
+**Check (run).** Overwrite replica A of a completed upload and download it. Output: `downloaded: HELLO WORLD`. Then delete replica A instead of overwriting it: the download returned the original `hello world` from B. Failover works for *missing* data, not for *wrong* data.
+
+## Multipart upload as a small state machine
+
+**Mechanism.** Initiate creates a file in `UPLOADING` and a session in `OPEN` with a one-hour expiry (`src/services/fileService.ts:67-87`). Parts can arrive in any order and be re-sent. Complete is the only way to `READY`, and it re-derives everything from stored chunks rather than trusting the client (`src/services/uploadService.ts:121-143`).
+
+**Check.** Why does `completeUpload()` compare the summed chunk sizes with *both* `input.expectedTotalSize` and `file.sizeBytes`?
+*Answer:* the first catches a client whose idea of the file differs from what it uploaded; the second stops a client from initiating a small file (passing the quota check at `fileService.ts:63`) and then uploading a large one. Both must match (`uploadService.ts:141-143`).
+
+## Quota: reserve nothing, charge at completion
+
+**Mechanism.** `initiateUpload()` checks `usageBytes + sizeBytes <= quota` but does not reserve (`fileService.ts:63-65`). `completeUpload()` checks again and charges (`uploadService.ts:145-163`).
+
+**Consequence.** Many uploads can be initiated against the same free space; whichever completes first wins, and the rest fail at completion with "would exceed tenant quota". The code comment at `uploadService.ts:165-166` explains the choice: abandoned uploads should not hold quota. The cost is that a client can spend a long upload only to be refused at the end.
+
+## HMAC-signed, stateless download tokens
+
+**Mechanism.** Token = `base64url(JSON payload) + "." + base64url(HMAC-SHA256(secret, JSON))` (`src/lib/security/signedUrls.ts:19-27`). Verification recomputes the HMAC over the decoded body, compares lengths, then `timingSafeEqual`, then parses and checks expiry (`:29-59`).
+
+**Limits.** Tokens cannot be revoked individually. The default secret is a constant in `src/server/container.ts:56`. Both are normal for a learning build; both matter in production.
+
+**Check.** Why compare lengths before `timingSafeEqual`?
+*Answer:* `timingSafeEqual` throws if the buffers differ in length. Without the length check, a truncated signature would surface as a 500 rather than a clean rejection.
+
+## Idempotent initiation
+
+**Check.** What does a second `initiateUpload()` with the same `idempotencyKey` return, and does it re-check quota?
+*Answer:* the original file and session with `reused: true`, and **no**: the quota check comes after the idempotency lookup (`fileService.ts:49-65`). That is correct: a retry of an accepted request should not start failing because usage changed in between.

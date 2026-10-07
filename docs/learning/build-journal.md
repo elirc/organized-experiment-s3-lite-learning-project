@@ -160,3 +160,12 @@
 - `src/app/api/files/route.ts` — verify it only does session/validation/delegation.
 - `tests/data-isolation.test.ts` — verify it truly proves tenant scoping rather than merely happy-path behavior.
 - Strong-reviewer flag: a junior reviewer might accept docs that summarize architecture abstractly without naming actual functions and file paths.
+
+## Retrospective: journal vs. code
+
+| Journal statement | Verified status |
+| --- | --- |
+| Slice 1 reviewer check: "verify uniqueness on `(fileId, partNumber)`" in `prisma/schema.prisma` | Present at line 118, but Prisma is not used at runtime. The in-memory equivalent holds for sequential retries only. |
+| Storage reviewer check: "verify both replicas are written and read fallback is safe" | Both are written (sequentially). Fallback is safe against missing files and unsafe against corrupted ones (finding S1). |
+| "Keep the Next/React/Prisma shell, but make the backend core dependency-light and executable" | Achieved: the test suite runs with plain Node and no install. |
+| Signed URLs chosen to be stateless | Implemented as designed; the trade-off (no per-token revocation) is real and undocumented in the code. |

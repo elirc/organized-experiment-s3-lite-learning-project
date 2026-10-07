@@ -71,3 +71,19 @@
 **What to look for:** The path from upload creation to a rejected metadata lookup from another tenant.
 **What to trace:** Calls `src/services/fileService.ts` and `src/services/uploadService.ts`, which in turn rely on scoped repository methods.
 **What a junior would likely miss:** Isolation bugs often show up in metadata reads before they show up in byte access.
+
+---
+
+# Goal and Check ladder
+
+**After `session.ts` and `permissions.ts`.** *Goal:* list every place a `PLATFORM_ADMIN` bypasses tenant boundaries. **Check:** `canDeleteFile()` (`src/lib/auth/permissions.ts:36-38`) and `canReadFileWithinTenant()` (`:55-57`). Only the read bypass is reachable across tenants, through `downloadFile()`'s unscoped lookup.
+
+**After `fileService.ts`.** *Goal:* predict the response to initiating a 6 MB upload in Globex (quota 5,000,000 bytes, `src/lib/db/demoSeed.ts`). **Check:** `ConflictError("Upload would exceed the tenant storage quota")` from `fileService.ts:63-65`, before any record is created.
+
+**After `uploadService.ts`.** *Goal:* list the five conditions `completeUpload()` checks, in order. **Check:** session open and unexpired; chunk count equals `expectedParts`; parts contiguous from 1; size matches both declared sizes; quota (`src/services/uploadService.ts:119-149`).
+
+**After `localReplicaStorage.ts`.** *Goal:* name the one-line change that would make the stored checksum useful. **Check:** in `readChunk()`, hash the bytes read from A and compare with `chunk.checksumSha256`; on mismatch, read B (and compare again).
+
+**After `accessService.ts`.** *Goal:* explain why `findById()` is unscoped and what it leaks. **Check:** anonymous public downloads and signed URLs have no tenant session to scope by; it leaks existence via 403 vs 404 (finding S2).
+
+**Capstone.** *Goal:* write an `npm test`-compatible test for finding S1 that fails today. **Check:** compare with rung 2 of the ladder in `docs/learning/testing-rationale.md`.

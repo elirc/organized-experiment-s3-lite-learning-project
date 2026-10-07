@@ -80,3 +80,22 @@
 13. `src/repositories/fileRepository.ts` — `listChunksByFile()`
 14. `src/lib/storage/localReplicaStorage.ts` — `readChunk()`
 15. Returns file bytes
+
+## Debugging scenarios
+
+**"Download returns a 500 'could not be read from either replica'."**
+1. That message comes from `readChunk()` (`src/lib/storage/localReplicaStorage.ts:67-69`) and becomes a 500 `STORAGE_ERROR` (`src/lib/http/apiErrors.ts:48-52`).
+2. Check both paths stored on the chunk record (`replicaAPath`, `replicaBPath`). If both are missing, look for a part retry that failed half-way (finding S5) or files removed outside the app.
+3. If the server restarted since the upload, the file would not be found at all (404), because metadata is in memory.
+
+**"Complete says 'Upload parts must form a contiguous sequence'."**
+Parts must be exactly `1..N` (`src/services/uploadService.ts:130-134`). Part numbers above `expectedParts` are rejected at upload time (`:53-55`), so a gap means a part was never sent. Compare `uploadedPartCount` in each part response with `expectedParts`.
+
+**"Complete says 'Assembled size does not match'."**
+Either the client sent a different `expectedTotalSize`, or a part decoded shorter than intended. Remember that `decodeBase64ToBuffer()` silently drops invalid characters (finding S4): a part with stray characters is stored short without an error.
+
+**"A teammate in another tenant says they can tell my file ids are real."**
+Finding S2: the download endpoint returns 403 for real ids in other tenants and 404 for unknown ids.
+
+**"The demo lost all my files."**
+Expected after any server restart or hot reload that re-imports `src/server/demoApp.ts`: metadata lives in `Map`s. The chunk files under `storage/` are still on disk but unreferenced.

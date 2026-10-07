@@ -22,3 +22,24 @@ Private/public access works like this:
 - Signed URL creation itself still requires tenant membership via `requireSignedUrlAccess()` in `src/lib/auth/guards.ts`.
 
 If this code moved to a real auth provider, the place to swap would be `src/lib/auth/session.ts`. The permission rules in `src/lib/auth/permissions.ts` and the tenant-scoped repository methods would stay intact.
+
+## Verified nuances
+
+1. **"Safe only because the bytes are never returned before those checks run" is true for bytes, not for existence.** The unscoped `findById()` plus a 403 from `requireFileReadAccess()` tells a caller in another tenant that the id exists; an unknown id gets 404. A scratch test against the real container printed `other-tenant file: AuthorizationError 403 | missing file: NotFoundError 404` (finding S2 in `docs/architecture/README.md`). Returning `NotFoundError` from that branch would close it.
+2. **`PLATFORM_ADMIN` reads across tenants through the download path, but cannot delete across tenants.** `canReadFileWithinTenant()` returns `true` for platform admins regardless of tenant (`src/lib/auth/permissions.ts:55-57`), and `downloadFile()` looks the file up without a tenant filter (`src/services/accessService.ts:69`). So Pam (seeded as `PLATFORM_ADMIN` with a membership only in `tenant_acme`) can download a private Globex file from an Acme session. `deleteFile()`, by contrast, loads the file with `requireByIdAndTenant()` (`src/services/fileService.ts:93-96`), so the `canDeleteFile()` platform-admin bypass (`permissions.ts:36-38`) only applies inside the active tenant.
+3. **Signed-URL creation needs read access, nothing more.** `canGenerateSignedUrl()` returns `canReadFileWithinTenant()` (`permissions.ts:62-67`), so a `TENANT_VIEWER` can mint a 24-hour link (finding S3).
+4. **Identity is the `x-user-id` header.** There is no credential. `resolveSessionFromHeaders()` returns a session for any existing user id that has a membership in the claimed tenant (`src/lib/auth/session.ts:36-65`). The header source is case-insensitive for plain objects (`session.ts:29-31`), matching how `Headers` behaves.
+5. **A missing membership is reported as 401, not 403** (`session.ts:73-77`), so the API does not reveal whether a user exists in some other tenant. That is the session-level counterpart of finding S2, done correctly here.
+
+## Role matrix (from `src/lib/auth/permissions.ts`)
+
+| Action | VIEWER | MEMBER | ADMIN | OWNER | PLATFORM_ADMIN |
+| --- | --- | --- | --- | --- | --- |
+| List / read metadata in active tenant | yes | yes | yes | yes | yes |
+| Initiate, upload parts, complete | no | yes | yes | yes | only by tenant role (no bypass in `canCreateOrUploadFiles`, `:28-30`) |
+| Delete own file | n/a | yes | yes | yes | yes |
+| Delete someone else's file | no | no | yes | yes | yes (active tenant only) |
+| Mint signed URL | **yes** | yes | yes | yes | yes |
+| Download private file without signature | own tenant | own tenant | own tenant | own tenant | **any tenant** |
+
+**Check.** Seeded user Pam is `PLATFORM_ADMIN` with role `TENANT_ADMIN` in Acme (`src/lib/db/demoSeed.ts`). Can she upload to Acme? *Answer:* yes, because her tenant role is `TENANT_ADMIN`, not because she is a platform admin.

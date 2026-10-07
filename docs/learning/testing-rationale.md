@@ -25,3 +25,31 @@ A more thorough production suite would add duplicate-part retries, expired uploa
 This test matters because the repository scope is the real safety net in a multi-tenant system. The test proves that after an Acme file is uploaded and completed, `src/services/fileService.ts` cannot retrieve it for a Globex session because `src/repositories/fileRepository.ts` `findByIdAndTenant()` is correctly scoped.
 
 A more thorough production suite would add route-level tests for anonymous downloads of `PUBLIC` files, rejection of private downloads across tenants, and negative tests around the unscoped `findById()` path in `src/services/accessService.ts`.
+
+## Running the suite (verified)
+
+```bash
+node --experimental-transform-types --test tests/*.test.ts
+```
+
+Result on Node 22.16: `# tests 4`, `# pass 4`, `# fail 0`. No `npm install` is needed for the tests because nothing they import has dependencies. Test titles, one per file, counted from the files:
+
+| File | Test |
+| --- | --- |
+| `tests/auth-permissions.test.ts` | viewer cannot initiate an upload session |
+| `tests/validation-boundary.test.ts` | initiate upload validation rejects impossible part counts |
+| `tests/state-transition.test.ts` | cannot complete an upload while parts are still missing |
+| `tests/data-isolation.test.ts` | tenant-scoped file lookup does not reveal another tenant's file |
+
+## Check ladder: write the tests the rationale asks for
+
+Each rung was written as a scratch test importing `createAppContainer` from `src/server/container.ts`, using a temporary storage root like `tests/helpers.ts` does. All six passed; these are the observed behaviours, several of which are bugs.
+
+1. *Goal:* prove replica failover works. Delete replica A after upload, download. **Check:** returns `hello world`.
+2. *Goal:* prove corruption is detected. Overwrite replica A, download. **Check (today):** returns `HELLO WORLD`. Corruption is *not* detected (finding S1). Once fixed, this test should expect `hello world`.
+3. *Goal:* cross-tenant download of a private file is indistinguishable from a missing file. **Check (today):** `AuthorizationError 403` vs `NotFoundError 404`, so the test fails its goal (finding S2).
+4. *Goal:* decide who may mint signed URLs. **Check (today):** a `TENANT_VIEWER` session succeeds with `expiresInSeconds: 86400` (finding S3).
+5. *Goal:* reject malformed base64. **Check:** `Buffer.from("aGVsbG8!!!", "base64")` decodes to `"hello"`; the current guard accepts it (finding S4).
+6. *Goal:* show what survives a restart. **Check:** `files after restart: 0 | before: 1`.
+
+The fixed versions of rungs 2-5 are the regression tests worth adding to `tests/`.

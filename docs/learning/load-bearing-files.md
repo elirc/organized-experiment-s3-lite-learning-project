@@ -55,3 +55,17 @@
 - What it calls: Prisma generator and datasource only
 - What would break or become insecure if this file were wrong: Repository assumptions about uniqueness, cascade behavior, and state relationships would drift from production persistence.
 - What a junior engineer would likely miswrite here: Model file chunks without a uniqueness constraint on `(fileId, partNumber)`.
+
+---
+
+## Senior review notes (evidence-backed)
+
+| File | Problem | Evidence |
+| --- | --- | --- |
+| `src/lib/storage/localReplicaStorage.ts` | Checksum never verified; sequential writes without temp files or fsync; delete errors swallowed | `:58-72`, `:45-48`, `:74-79` |
+| `src/services/uploadService.ts` | Retry deletes the old blobs before the new write succeeds | `:68-77` |
+| `src/services/accessService.ts` | Unscoped lookup leaks existence; whole file buffered in memory | `:69`, `:103-111` |
+| `src/lib/auth/permissions.ts` | Viewers can mint signed URLs | `:62-67` |
+| `src/lib/utils/base64.ts` | Lenient decoding stores truncated parts | `:16-17` |
+| `src/server/container.ts` | Hard-coded default signing secret; no env lookup | `:56` |
+| `src/app/api/files/[fileId]/download/route.ts` | Unescaped filename in `Content-Disposition` | `:34` |
